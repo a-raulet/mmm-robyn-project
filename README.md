@@ -1,14 +1,29 @@
-# Marketing Mix Modeling avec Robyn
+# Marketing Mix Modeling with Robyn
 
-[![Shiny](https://img.shields.io/badge/Shiny-Dashboard-blue)](https://arnaudraulet.shinyapps.io/mmm-robyn/)
-[![R](https://img.shields.io/badge/R-4.0+-276DC3?logo=r)](https://www.r-project.org/)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+**Business problem.** A marketing director has to split a fixed media budget across Google, Facebook, affiliate and email without knowing each channel's incremental contribution or where it saturates. How should the budget be reallocated?
 
-## 🎯 Objectif business
+**Key result.** Holding total budget constant, the allocator applied to the selected Robyn model (1_119_7) increases expected response by 17.4%. Paid media explains a small share of sales: email 6.2%, Google 4.2%, Facebook 1.5%, affiliate 0%; baseline and trend carry the rest.
 
-**Comment un CMO devrait-il réallouer son budget marketing pour maximiser les ventes ?**
+Limitations: the selected model does not generalize well (validation R² −0.12, test R² −0.42), the dataset records impressions rather than spend, so "ROI" is response per impression, and the +20% and −20% budget scenarios return identical responses, which points to an allocator configuration issue. Treat the reallocation figure as a method demonstration.
 
-Ce projet répond à cette question en utilisant le Marketing Mix Modeling (MMM), une technique statistique qui mesure l'impact de chaque canal marketing sur les ventes et permet d'optimiser l'allocation budgétaire.
+TODO(arnaud): keep, rephrase or replace with a refit model before publishing.
+
+**Stack.** R, Meta Robyn (ridge regression, geometric adstock, Hill saturation, Prophet decomposition, Nevergrad optimizer), Shiny, renv.
+
+**How to run.**
+```r
+renv::restore()
+reticulate::virtualenv_create("r-reticulate")
+reticulate::py_install("nevergrad", pip = TRUE)
+source("02_data_exploration.R")
+source("03_model_training.R")
+source("05_budget_allocator.R")
+shiny::runApp("app_deploy")
+```
+
+Live dashboard: https://arnaudraulet.shinyapps.io/mmm-robyn/
+
+---
 
 ## 📊 Dashboard interactif
 
