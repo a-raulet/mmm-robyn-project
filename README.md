@@ -6,7 +6,7 @@
 
 Limitations: the selected model does not generalize well (validation R² −0.12, test R² −0.42), the dataset records impressions rather than spend, so "ROI" is response per impression, and the +20% and −20% budget scenarios return identical responses, which points to an allocator configuration issue. Treat the reallocation figure as a method demonstration.
 
-TODO(arnaud): keep, rephrase or replace with a refit model before publishing.
+
 
 **Stack.** R, Meta Robyn (ridge regression, geometric adstock, Hill saturation, Prophet decomposition, Nevergrad optimizer), Shiny, renv.
 
