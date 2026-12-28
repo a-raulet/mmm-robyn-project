@@ -39,6 +39,9 @@ dir.create("outputs/exploration", showWarnings = FALSE)
 # Chemin vers les données
 DATA_PATH <- "data/Sample Media Spend Data.csv"
 
+# Division modélisée dans 03_model_training.R
+MODEL_DIVISION <- "A"
+
 # Vérifier que le fichier existe
 if (!file.exists(DATA_PATH)) {
   stop(paste(
@@ -128,6 +131,13 @@ if (division_col %in% names(df)) {
   cat("\nNombre d'observations par division:\n")
   print(df[, .N, by = Division])
   
+  # La clé (Division, semaine) devrait être unique
+  duplicated_keys <- df[, .N, by = .(Division, Calendar_Week)][N > 1]
+  if (nrow(duplicated_keys) > 0) {
+    cat("\nATTENTION : plusieurs lignes par semaine pour la ou les divisions :",
+        paste(unique(duplicated_keys$Division), collapse = ", "), "\n")
+  }
+  
   cat("\nVentes totales par division:\n")
   print(df[, .(total_sales = sum(Sales, na.rm = TRUE)), by = Division][order(-total_sales)])
 }
@@ -193,15 +203,17 @@ if (all(c("Sales", "date") %in% names(df))) {
 
 # 8.3 Corrélation entre canaux et ventes
 if (length(media_cols) > 0 && "Sales" %in% names(df)) {
-  # Matrice de corrélation
-  cor_cols <- c(media_cols, "Sales")
-  cor_matrix <- cor(df[, ..cor_cols], use = "complete.obs")
+  # Calculée sur la seule division modélisée : mélanger les divisions mesure
+  # surtout leur différence de taille (le signe d'Affiliate s'inverse).
+  # Overall_Views est exclue : c'est quasiment Paid_Views + Organic_Views.
+  cor_cols <- c(setdiff(media_cols, "Overall_Views"), "Sales")
+  cor_matrix <- cor(df[Division == MODEL_DIVISION, ..cor_cols], use = "complete.obs")
   
   png("outputs/exploration/03_correlation_matrix.png", width = 1200, height = 1000)
   corrplot(cor_matrix, method = "color", type = "upper", 
            addCoef.col = "black", number.cex = 0.7,
            tl.col = "black", tl.srt = 45,
-           title = "Matrice de corrélation : Canaux média vs Ventes",
+           title = paste("Corrélations canaux média / ventes - division", MODEL_DIVISION),
            mar = c(0, 0, 2, 0))
   dev.off()
   cat("Sauvegardé: 03_correlation_matrix.png\n")

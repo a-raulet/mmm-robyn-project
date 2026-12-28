@@ -2,7 +2,7 @@
 
 ## Prérequis
 
-- R ≥ 4.0 (RStudio Server sur WSL ou Positron/RStudio sur Windows)
+- R ≥ 4.4 (exigé par `Matrix` 1.7-3 dans `renv.lock` ; projet construit avec R 4.5.1) (RStudio Server sur WSL ou Positron/RStudio sur Windows)
 - Python ≥ 3.8 (déjà présent via ton setup WSL)
 - Connexion internet pour télécharger les packages
 
@@ -24,24 +24,14 @@ Sys.which("python3")
 
 ## Étape 2 : Installer les dépendances R
 
+Le dépôt contient déjà un `renv.lock`. Ouvre `mmm-robyn-project.Rproj`, puis :
+
 ```r
-# Packages de base
-install.packages(c(
-  "remotes",
-  "reticulate",
-  "data.table",
-  "ggplot2",
-  "prophet",    # Pour la décomposition temporelle
-  "nloptr",     # Pour l'optimisation
-  "renv"        # Pour la reproductibilité
-))
-
-# Installer Robyn depuis CRAN (version stable)
-install.packages("Robyn")
-
-# OU depuis GitHub (version dev, plus récente)
-# remotes::install_github("facebookexperimental/Robyn/R")
+renv::restore()
 ```
+
+N'utilise ni `install.packages("Robyn")` ni `renv::init()` : les versions installées
+s'écarteraient de celles du lockfile (Robyn 3.12.1).
 
 ---
 
@@ -122,21 +112,6 @@ head(dt_simulated_weekly)
 
 ---
 
-## Étape 5 : Initialiser renv pour la reproductibilité
-
-```r
-# Dans le dossier de ton projet
-setwd("~/mmm-robyn-project")  # Adapte le chemin
-
-# Initialiser renv
-renv::init()
-
-# Snapshot des packages
-renv::snapshot()
-```
-
----
-
 ## Troubleshooting courant
 
 ### Erreur "nevergrad not found"
@@ -172,14 +147,11 @@ install.packages("prophet")
 mmm-robyn-project/
 ├── 01_SETUP_GUIDE.md          # Ce fichier
 ├── 02_data_exploration.R      # Exploration des données
-├── 03_model_training.R        # Entraînement Robyn
-├── 04_model_selection.R       # Sélection du meilleur modèle
+├── 03_model_training.R        # Entraînement et sélection du modèle
 ├── 05_budget_allocator.R      # Optimisation budget
-├── app/                       # Dashboard Shiny
-│   ├── app.R
-│   └── ...
-├── data/                      # Données brutes et transformées
-├── outputs/                   # Résultats Robyn (plots, JSON)
+├── app_deploy/                # Dashboard Shiny (app.R + data/)
+├── data/                      # Données brutes
+├── outputs/                   # Résultats (plots, CSV, JSON)
 ├── renv/                      # Environnement reproductible
 └── renv.lock                  # Lockfile des versions
 ```
@@ -188,4 +160,4 @@ mmm-robyn-project/
 
 ## Prochaine étape
 
-Une fois l'installation validée, passe au script `02_data_exploration.R` pour explorer le dataset Division-Level Marketing Spend.
+Une fois l'installation validée, passe au script `02_data_exploration.R` pour explorer le dataset `data/Sample Media Spend Data.csv`.

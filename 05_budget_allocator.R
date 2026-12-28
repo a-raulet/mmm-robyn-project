@@ -2,6 +2,9 @@
 # 05_budget_allocator.R
 # Projet 3 : MMM avec Robyn — Optimisation du budget marketing
 # =============================================================================
+#
+# Rappel : le dataset ne contient pas de dépenses. "Budget" désigne ici un
+# volume d'impressions, et le "ROI" est une réponse par impression.
 
 # -----------------------------------------------------------------------------
 # 1. SETUP
@@ -12,28 +15,33 @@ library(data.table)
 library(ggplot2)
 library(scales)
 
-# Créer le dossier outputs
-dir.create("outputs/optimization", showWarnings = FALSE)
+# Modèle sélectionné et exporté par 03_model_training.R
+MODEL_JSON <- "outputs/robyn/RobynModel-1_114_4.json"
+
+# Bornes par canal, en multiples du volume moyen actuel. Identiques pour tous
+# les scénarios, sinon les lifts ne sont pas comparables.
+# Un canal à coefficient nul (Affiliate) est exclu par Robyn et reçoit 0.
+CONSTR_LOW <- 0.5
+CONSTR_UP <- 2.0
+
+OUTPUT_DIR <- "outputs/optimization"
+APP_DATA_DIR <- "app_deploy/data"
+dir.create(OUTPUT_DIR, recursive = TRUE, showWarnings = FALSE)
 
 # -----------------------------------------------------------------------------
 # 2. CHARGER LE MODÈLE SAUVEGARDÉ
 # -----------------------------------------------------------------------------
 
-# Charger le modèle depuis le fichier JSON
-json_file <- "outputs/robyn/Robyn_202601032051_init/RobynModel-models.json"
-
-if (!file.exists(json_file)) {
+if (!file.exists(MODEL_JSON)) {
   stop("Fichier JSON non trouvé. Exécute d'abord 03_model_training.R")
 }
 
-cat("Fichier modèle:", json_file, "\n")
-
-# Charger le modèle avec robyn_recreate
-RobynModel <- robyn_recreate(json_file = json_file)
-
+# Il faut le JSON d'un modèle exporté par robyn_write() : avec
+# RobynModel-models.json, robyn_recreate() renvoie OutputCollect = NULL.
+RobynModel <- robyn_recreate(json_file = MODEL_JSON)
 InputCollect <- RobynModel$InputCollect
 OutputCollect <- RobynModel$OutputCollect
-select_model <- "1_119_7"  # Modèle sélectionné (meilleur équilibre NRMSE/RSSD)
+select_model <- robyn_read(MODEL_JSON, quiet = TRUE)$ExportedModel$select_model
 
 cat("Modèle chargé:", select_model, "\n")
 cat("Période des données:",
@@ -41,243 +49,138 @@ cat("Période des données:",
     as.character(InputCollect$window_end), "\n")
 
 # -----------------------------------------------------------------------------
-# 3. ANALYSER LES COURBES DE RÉPONSE
+# 3. FONCTION D'ALLOCATION
 # -----------------------------------------------------------------------------
 
-cat("\n=== COURBES DE RÉPONSE ===\n")
-
-# Les courbes de réponse montrent la relation spend → contribution
-# C'est la base de l'optimisation budget
-
-# Charger les données pareto depuis le CSV
-pareto_file <- "outputs/robyn/Robyn_202601041755_init/pareto_aggregated.csv"
-if (file.exists(pareto_file)) {
-  pareto_data <- fread(pareto_file)
-  model_params <- pareto_data[pareto_data$solID == select_model, ]
-  cat("Paramètres du modèle sélectionné:\n")
-  if (nrow(model_params) > 0 && all(c("rn", "coef", "xDecompPerc", "roi_mean") %in% names(model_params))) {
-    print(head(model_params[, c("rn", "coef", "xDecompPerc", "roi_mean")]))
-  } else {
-    cat("Colonnes disponibles:", paste(names(model_params)[1:10], collapse = ", "), "...\n")
-  }
-} else {
-  cat("Fichier pareto non trouvé, passage à l'optimisation...\n")
+# total_budget est le budget TOTAL sur toute la période (113 semaines), pas un
+# budget hebdomadaire : Robyn le divise lui-même par le nombre de semaines.
+# Avec un `name`, les fichiers vont dans un sous-dossier propre au scénario ;
+# sinon les scénarios "max_response" s'écrasent entre eux.
+run_allocator <- function(name = NULL, low = CONSTR_LOW, up = CONSTR_UP, ...) {
+  result <- robyn_allocator(
+    InputCollect = InputCollect,
+    OutputCollect = OutputCollect,
+    select_model = select_model,
+    date_range = "all",
+    scenario = "max_response",
+    channel_constr_low = low,
+    channel_constr_up = up,
+    export = !is.null(name),
+    plot_folder = OUTPUT_DIR,
+    plot_folder_sub = name,
+    ...
+  )
+  as.data.table(result$dt_optimOut)
 }
 
-# Visualiser les courbes de saturation
-# (déjà généré dans le one-pager, mais on peut les refaire)
-
 # -----------------------------------------------------------------------------
-# 4. SCÉNARIO 1 : OPTIMISER LE BUDGET ACTUEL
+# 4. SCÉNARIOS
 # -----------------------------------------------------------------------------
 
-cat("\n=== SCÉNARIO 1: OPTIMISATION DU BUDGET ACTUEL ===\n")
-cat("Question: Comment réallouer le même budget pour maximiser les ventes?\n\n")
+cat("\n=== SCÉNARIO 1: MÊME BUDGET ===\n")
+alloc_same <- run_allocator("same_budget")
+print(alloc_same[, .(channels, initSpendShare, optmSpendShareUnit,
+                     initResponseUnitShare, optmResponseUnitShare)])
 
-# Définir la période pour l'allocation (toute la période)
-date_range <- "all"
-cat("Période d'allocation: toute la période du modèle\n")
+budget_window <- unique(alloc_same$initSpendTotal)   # total sur la période
+current_budget <- sum(alloc_same$initSpendUnit)      # moyenne hebdomadaire
+initial_response <- sum(alloc_same$initResponseUnit)
 
-# Lancer l'optimisation avec le budget actuel
-AllocatorCollect_current <- robyn_allocator(
-  InputCollect = InputCollect,
-  OutputCollect = OutputCollect,
-  select_model = select_model,
-  date_range = date_range,
-  scenario = "max_response",  # Maximiser la réponse avec le même budget
-  channel_constr_low = 0.5,   # Minimum 50% du spend actuel par canal
-  channel_constr_up = 2.0,    # Maximum 200% du spend actuel par canal
-  export = TRUE,
-  plot_folder = "outputs/optimization"
+cat("\n=== SCÉNARIO 2: BUDGET +20% ===\n")
+alloc_increase <- run_allocator("budget_plus20", total_budget = budget_window * 1.20)
+
+cat("\n=== SCÉNARIO 3: BUDGET -20% ===\n")
+alloc_reduce <- run_allocator("budget_minus20", total_budget = budget_window * 0.80)
+
+# Pas de scénario "ROI cible +10%" (target_efficiency) : l'optimiseur y reste
+# bloqué sur les bornes basses sans atteindre la cible, déjà dépassée par le
+# scénario 1 à budget constant.
+
+# -----------------------------------------------------------------------------
+# 5. SYNTHÈSE (moyennes hebdomadaires)
+# -----------------------------------------------------------------------------
+
+summarise_scenario <- function(label, dt) {
+  data.table(scenario = label,
+             total_budget = sum(dt$optmSpendUnit),
+             expected_response = sum(dt$optmResponseUnit))
+}
+
+summary_report <- rbind(
+  data.table(scenario = "Actuel", total_budget = current_budget,
+             expected_response = initial_response),
+  summarise_scenario("Optimisé (même budget)", alloc_same),
+  summarise_scenario("+20% budget", alloc_increase),
+  summarise_scenario("-20% budget", alloc_reduce)
 )
 
-# Afficher les résultats
-cat("\n--- Résultats de l'allocation optimale ---\n")
-print(AllocatorCollect_current)
-
-# Extraire les recommandations
-allocation_results <- AllocatorCollect_current$dt_optimOut
-
-cat("\n--- Comparaison Initial vs Optimal ---\n")
-# avec data.table (bug ?)
-#print(allocation_results[, .(
-#  channels,
-#  initSpendShare = round(initSpendShare, 3),
-#  optmSpendShare = round(optmSpendShare, 3),
-#  optmSpendShareDist = round(optmSpendShareDist, 3),
-#  initResponseUnitShare = round(initResponseUnitShare, 3),
-#  optmResponseUnitShare = round(optmResponseUnitShare, 3)
-#)])
-
-# Impression normale
-print(allocation_results[, c("channels", "initSpendShare", "optmSpendShare",
-                             "initResponseUnitShare", "optmResponseUnitShare")])
-
-# Calculer le lift attendu
-initial_response <- sum(allocation_results$initResponseUnit)
-optimal_response <- sum(allocation_results$optmResponseUnit)
-expected_lift <- (optimal_response - initial_response) / initial_response * 100
-
-cat("\n--- Impact attendu ---\n")
-cat("Réponse initiale:", format(initial_response, big.mark = ","), "\n")
-cat("Réponse optimale:", format(optimal_response, big.mark = ","), "\n")
-cat("Lift attendu:", round(expected_lift, 2), "%\n")
-
-# -----------------------------------------------------------------------------
-# 5. SCÉNARIO 2 : AUGMENTATION DU BUDGET (+20%)
-# -----------------------------------------------------------------------------
-
-cat("\n=== SCÉNARIO 2: AUGMENTATION DU BUDGET +20% ===\n")
-
-# Calculer le budget actuel
-current_budget <- sum(allocation_results$initSpendUnit)
-increased_budget <- current_budget * 1.20
-
-cat("Budget actuel:", format(current_budget, big.mark = ","), "\n")
-cat("Budget +20%:", format(increased_budget, big.mark = ","), "\n")
-
-AllocatorCollect_increase <- robyn_allocator(
-  InputCollect = InputCollect,
-  OutputCollect = OutputCollect,
-  select_model = select_model,
-  date_range = date_range,
-  scenario = "max_response",
-  total_budget = increased_budget,  # Nouveau budget
-  channel_constr_low = 0.3,
-  channel_constr_up = 3.0,
-  export = TRUE,
-  plot_folder = "outputs/optimization"
-)
-
-print(AllocatorCollect_increase)
-
-# -----------------------------------------------------------------------------
-# 6. SCÉNARIO 3 : RÉDUCTION DU BUDGET (-20%)
-# -----------------------------------------------------------------------------
-
-cat("\n=== SCÉNARIO 3: RÉDUCTION DU BUDGET -20% ===\n")
-
-reduced_budget <- current_budget * 0.80
-
-cat("Budget -20%:", format(reduced_budget, big.mark = ","), "\n")
-
-AllocatorCollect_reduce <- robyn_allocator(
-  InputCollect = InputCollect,
-  OutputCollect = OutputCollect,
-  select_model = select_model,
-  date_range = date_range,
-  scenario = "max_response",
-  total_budget = reduced_budget,
-  channel_constr_low = 0.3,
-  channel_constr_up = 3.0,
-  export = TRUE,
-  plot_folder = "outputs/optimization"
-)
-
-print(AllocatorCollect_reduce)
-
-# -----------------------------------------------------------------------------
-# 7. SCÉNARIO 4 : ATTEINDRE UN ROI CIBLE
-# -----------------------------------------------------------------------------
-
-cat("\n=== SCÉNARIO 4: ATTEINDRE UN ROI CIBLE ===\n")
-
-# Calculer le ROI actuel
-current_roi <- initial_response / current_budget
-target_roi <- current_roi * 1.10  # Viser 10% de ROI en plus
-
-cat("ROI actuel:", round(current_roi, 4), "\n")
-cat("ROI cible:", round(target_roi, 4), "\n")
-
-AllocatorCollect_roi <- robyn_allocator(
-  InputCollect = InputCollect,
-  OutputCollect = OutputCollect,
-  select_model = select_model,
-  date_range = date_range,
-  scenario = "target_efficiency",  # Atteindre une efficacité cible
-  target_value = target_roi,
-  channel_constr_low = 0.3,
-  channel_constr_up = 3.0,
-  export = TRUE,
-  plot_folder = "outputs/optimization"
-)
-
-print(AllocatorCollect_roi)
-
-# -----------------------------------------------------------------------------
-# 8. CRÉER UN RAPPORT DE SYNTHÈSE
-# -----------------------------------------------------------------------------
-
-cat("\n=== GÉNÉRATION DU RAPPORT DE SYNTHÈSE ===\n")
-
-# Compiler les résultats des différents scénarios
-summary_report <- data.table(
-  scenario = c("Actuel", "Optimisé (même budget)", "+20% budget", "-20% budget"),
-  total_budget = c(
-    current_budget,
-    current_budget,
-    increased_budget,
-    reduced_budget
-  ),
-  expected_response = c(
-    initial_response,
-    optimal_response,
-    sum(AllocatorCollect_increase$dt_optimOut$optmResponseUnit),
-    sum(AllocatorCollect_reduce$dt_optimOut$optmResponseUnit)
-  )
-)
+# Le budget réellement alloué doit correspondre au budget demandé
+stopifnot(all.equal(summary_report$total_budget / current_budget,
+                    c(1, 1, 1.2, 0.8), tolerance = 1e-3))
 
 summary_report[, roi := expected_response / total_budget]
-summary_report[, lift_vs_current := (expected_response - initial_response) / initial_response * 100]
+summary_report[, lift_vs_current := (expected_response / initial_response - 1) * 100]
 
 cat("\n--- RAPPORT DE SYNTHÈSE ---\n")
 print(summary_report)
 
-# Sauvegarder le rapport
-fwrite(summary_report, "outputs/optimization/budget_scenarios_summary.csv")
-
 # -----------------------------------------------------------------------------
-# 9. VISUALISATION DES RECOMMANDATIONS
+# 6. SENSIBILITÉ AUX BORNES
 # -----------------------------------------------------------------------------
 
-# Graphique comparatif des allocations
-# Convertir allocation_results (df) en data table
-allocation_results_dt <- as.data.table(allocation_results)
+# L'optimum bute sur les bornes : le lift dépend donc directement de leur choix.
+bounds <- data.table(constr_low = c(0.8, 0.7, 0.5, 0.3),
+                     constr_up = c(1.2, 1.5, 2.0, 3.0))
+
+bounds_sensitivity <- rbindlist(lapply(seq_len(nrow(bounds)), function(i) {
+  dt <- run_allocator(low = bounds$constr_low[i], up = bounds$constr_up[i])
+  used <- dt[optmSpendUnit > 0]
+  at_upper <- used[optmSpendUnit >= 0.999 * bounds$constr_up[i] * initSpendUnit, channels]
+  data.table(bounds[i],
+             lift_vs_current = (sum(dt$optmResponseUnit) / initial_response - 1) * 100,
+             channels_at_upper_bound = paste(at_upper, collapse = ", "))
+}))
+
+cat("\n--- SENSIBILITÉ AUX BORNES (même budget) ---\n")
+print(bounds_sensitivity)
+
+# -----------------------------------------------------------------------------
+# 7. SAUVEGARDE (outputs + données du dashboard)
+# -----------------------------------------------------------------------------
+
+for (dir in c(OUTPUT_DIR, APP_DATA_DIR)) {
+  fwrite(summary_report, file.path(dir, "budget_scenarios_summary.csv"))
+  fwrite(bounds_sensitivity, file.path(dir, "bounds_sensitivity.csv"))
+}
+fwrite(alloc_same, file.path(APP_DATA_DIR, "allocation_results.csv"))
+
+# -----------------------------------------------------------------------------
+# 8. VISUALISATION
+# -----------------------------------------------------------------------------
+
+expected_lift <- summary_report$lift_vs_current[2]
 allocation_comparison <- rbind(
-  allocation_results_dt[, .(channel = channels, spend = initSpendUnit, type = "Initial")],
-  allocation_results_dt[, .(channel = channels, spend = optmSpendUnit, type = "Optimal")]
+  alloc_same[, .(channel = channels, spend = initSpendUnit, type = "Initial")],
+  alloc_same[, .(channel = channels, spend = optmSpendUnit, type = "Optimal")]
 )
 
-p_allocation <- ggplot(allocation_comparison, aes(x = reorder(channel, spend), y = spend, fill = type)) +
-  geom_bar(stat = "identity", position = "dodge") +
+p_allocation <- ggplot(allocation_comparison,
+                       aes(x = reorder(channel, spend), y = spend, fill = type)) +
+  geom_col(position = "dodge") +
   coord_flip() +
   scale_y_continuous(labels = comma) +
   labs(
-    title = "Allocation budgétaire : Initial vs Optimal",
-    subtitle = paste("Lift attendu:", round(expected_lift, 1), "%"),
+    title = "Allocation des impressions : Initial vs Optimal",
+    subtitle = paste0("Lift modélisé des canaux payants : +", round(expected_lift, 1),
+                      "% (bornes ", CONSTR_LOW, "x à ", CONSTR_UP, "x par canal)"),
     x = "Canal",
-    y = "Budget",
+    y = "Impressions par semaine",
     fill = "Scénario"
   ) +
   theme_minimal() +
   scale_fill_manual(values = c("Initial" = "gray60", "Optimal" = "steelblue"))
 
-ggsave("outputs/optimization/allocation_comparison.png", p_allocation, width = 10, height = 6)
-
-cat("\nVisualisation sauvegardée: outputs/optimization/allocation_comparison.png\n")
-
-# -----------------------------------------------------------------------------
-# 10. PROCHAINES ÉTAPES
-# -----------------------------------------------------------------------------
+ggsave(file.path(OUTPUT_DIR, "allocation_comparison.png"), p_allocation, width = 10, height = 6)
 
 cat("\n=== OPTIMISATION TERMINÉE ===\n")
-cat("\nFichiers générés:\n")
-cat("- outputs/optimization/budget_scenarios_summary.csv\n")
-cat("- outputs/optimization/allocation_comparison.png\n")
-cat("- Plots Robyn dans outputs/optimization/\n")
-
-cat("\nProchaines étapes:\n")
-cat("1. Analyser les résultats et valider avec le business\n")
-cat("2. Créer le dashboard Shiny interactif (app/)\n")
-cat("3. Préparer la présentation pour le portfolio\n")
-
+cat("Résultats dans", OUTPUT_DIR, "et", APP_DATA_DIR, "\n")

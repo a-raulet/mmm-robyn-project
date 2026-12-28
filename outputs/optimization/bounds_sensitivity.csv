@@ -1,0 +1,5 @@
+constr_low,constr_up,lift_vs_current,channels_at_upper_bound
+0.8,1.2,6.48804617126733,Facebook_Impressions
+0.7,1.5,19.5699498555654,Facebook_Impressions
+0.5,2,42.4928101354158,Facebook_Impressions
+0.3,3,71.9137270341264,Facebook_Impressions

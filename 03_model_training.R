@@ -18,15 +18,8 @@ if (!py_module_available("nevergrad")) {
   stop("Nevergrad n'est pas installé. Voir 01_SETUP_GUIDE.md")
 }
 
-# Configuration pour le parallélisme
-Sys.setenv(R_FUTURE_FORK_ENABLE = "true")
-options(future.fork.enable = TRUE)
-
 # Créer le dossier pour les outputs Robyn
-dir.create("outputs/robyn", showWarnings = FALSE)
-
-# Seed pour reproductibilité
-set.seed(42)
+dir.create("outputs/robyn", recursive = TRUE, showWarnings = FALSE)
 
 # -----------------------------------------------------------------------------
 # 2. CHARGER ET PRÉPARER LES DONNÉES
@@ -199,6 +192,7 @@ OutputModels <- robyn_run(
   iterations = 2000,                      # Recommandé: 2000-5000
   trials = 5,                             # Recommandé: 3-5
   ts_validation = TRUE,                   # Validation time-series
+  seed = 123L,                            # Graine de Robyn (set.seed() est sans effet ici)
   add_penalty_factor = FALSE,             # Pas de pénalité supplémentaire
   outputs = FALSE                         # On génère les outputs après
 )
@@ -231,38 +225,25 @@ print(OutputCollect)
 # 8. ANALYSER UN MODÈLE SPÉCIFIQUE
 # -----------------------------------------------------------------------------
 
-# 1. Lister les modèles disponibles
 cat("\n=== MODÈLES PARETO-OPTIMAUX ===\n")
 print(OutputCollect$allSolutions)
 
-# 2. Voir les métriques détaillées de chaque modèle
-print(OutputCollect$xDecompAgg[solID %in% OutputCollect$allSolutions,
-                               .(solID, rn, coef, xDecompPerc, roi_total)])
+# Meilleur modèle de chaque cluster
+candidates <- as.data.frame(OutputCollect$clusters$data)
+candidates <- candidates[candidates$top_sol, ]
 
-# 3. Résumé par modèle (métriques clés)
-OutputCollect$resultHypParam[solID %in% OutputCollect$allSolutions,
-                             .(solID, nrmse, decomp.rssd, mape)]
+metrics <- as.data.frame(OutputCollect$resultHypParam)
+metrics <- metrics[metrics$solID %in% candidates$solID,
+                   c("solID", "rsq_train", "rsq_val", "rsq_test",
+                     "nrmse_val", "decomp.rssd")]
+cat("\n=== CANDIDATS (un par cluster) ===\n")
+print(metrics)
 
-# 4. Voir les clusters (modèles similaires regroupés)
-OutputCollect$clusters
-
-# 5. Voir le "top_sol" recommandé par cluster
-OutputCollect$clusters$data[top_sol == TRUE, .(solID, cluster, nrmse, decomp.rssd)]
-
-# Critères pour choisir :
-  
-#  | Métrique    | Signification               | Idéal                    |
-#  |-------------|-----------------------------|--------------------------|
-#  | nrmse       | Erreur de prédiction        | Plus bas = meilleur fit  |
-#  | decomp.rssd | Cohérence des contributions | Plus bas = plus réaliste |
-#  | roi_total   | ROI global du modèle        | À comparer au business   |
-  
-#  En pratique, exécute :
-  # Voir les meilleurs de chaque cluster
-OutputCollect$clusters$data[top_sol == TRUE]# Sélectionner le meilleur modèle (par exemple, le premier du cluster 1)
-
-# Tu devras adapter selon les résultats
-selected_model <- OutputCollect$allSolutions[52]  # Premier modèle
+# Critère : plus faible erreur de validation (NRMSE) parmi les candidats.
+# Le jeu de test sert seulement à contrôler le modèle, pas à le choisir.
+# decomp.rssd (part d'effet proche de la part de dépense) n'est pas le critère :
+# ici les "dépenses" sont des impressions, il perd donc son sens économique.
+selected_model <- metrics$solID[which.min(metrics$nrmse_val)]
 
 cat("\nModèle sélectionné:", selected_model, "\n")
 

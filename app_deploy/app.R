@@ -14,7 +14,7 @@ library(scales)
 # -----------------------------------------------------------------------------
 
 # Modele selectionne
-SELECTED_MODEL <- "1_119_7"
+SELECTED_MODEL <- "1_114_4"
 
 # Charger les donnees
 pareto_data <- read.csv("data/pareto_aggregated.csv", stringsAsFactors = FALSE)
@@ -22,6 +22,10 @@ clusters_data <- read.csv("data/pareto_clusters.csv", stringsAsFactors = FALSE)
 raw_data <- read.csv("data/raw_data.csv", stringsAsFactors = FALSE)
 allocation_data <- read.csv("data/allocation_results.csv", stringsAsFactors = FALSE)
 scenarios_data <- read.csv("data/budget_scenarios_summary.csv", stringsAsFactors = FALSE)
+bounds_data <- read.csv("data/bounds_sensitivity.csv", stringsAsFactors = FALSE)
+
+# L'allocation affichee doit provenir du modele selectionne
+stopifnot(all(allocation_data$solID == SELECTED_MODEL))
 
 # Filtrer pour le modele selectionne
 model_data <- pareto_data[pareto_data$solID == SELECTED_MODEL, ]
@@ -67,7 +71,9 @@ ui <- dashboardPage(
       p("2018-01-06 a 2020-02-29"),
       br(),
       h5("Metriques"),
-      p(paste("NRMSE:", round(model_metrics$nrmse, 3))),
+      p(paste("R2 validation:", round(model_data$rsq_val[1], 2))),
+      p(paste("R2 test:", round(model_data$rsq_test[1], 2))),
+      p(paste("NRMSE validation:", round(model_metrics$nrmse, 3))),
       p(paste("RSSD:", round(model_metrics$decomp.rssd, 3)))
     )
   ),
@@ -141,7 +147,7 @@ ui <- dashboardPage(
 
         fluidRow(
           box(
-            title = "ROI par canal",
+            title = "Reponse par impression",
             status = "success",
             solidHeader = TRUE,
             width = 6,
@@ -149,7 +155,7 @@ ui <- dashboardPage(
           ),
 
           box(
-            title = "Part de contribution vs Part de budget",
+            title = "Part de contribution vs Part des impressions",
             status = "warning",
             solidHeader = TRUE,
             width = 6,
@@ -164,11 +170,21 @@ ui <- dashboardPage(
 
         fluidRow(
           box(
-            title = "Scenarios budgetaires",
+            title = "Scenarios (moyennes hebdomadaires)",
             status = "info",
             solidHeader = TRUE,
-            width = 12,
+            width = 7,
             DTOutput("scenarios_table")
+          ),
+
+          box(
+            title = "Le lift depend des bornes choisies",
+            status = "warning",
+            solidHeader = TRUE,
+            width = 5,
+            p("Meme volume total, bornes differentes par canal. Facebook atteint
+              toujours son plafond : ces lifts ne sont pas des previsions."),
+            DTOutput("bounds_table")
           )
         ),
 
@@ -223,12 +239,15 @@ ui <- dashboardPage(
               tags$li("Decomposition Prophet pour trend, saisonnalite et holidays"),
               tags$li("Optimisation Nevergrad pour les hyperparametres"),
               tags$li("Adstock geometrique pour l'effet carryover"),
-              tags$li("Saturation logistique pour les rendements decroissants")
+              tags$li("Saturation de Hill pour les rendements decroissants")
             ),
 
             h4("Dataset"),
             p("Division-Level Marketing Spend Data (Kaggle)"),
-            p("Donnees hebdomadaires multi-division avec impressions par canal."),
+            p("Donnees hebdomadaires avec impressions par canal. Seule la division A est
+              modelisee (113 semaines)."),
+            p("Le dataset ne contient pas de depenses : les 'budgets' sont des volumes
+              d'impressions, pas des euros."),
 
             h4("Stack technique"),
             tags$ul(
@@ -257,10 +276,10 @@ server <- function(input, output, session) {
   # --- Outputs Overview ---
 
   output$total_sales <- renderValueBox({
-    total <- sum(abs(channel_data$xDecompAgg), na.rm = TRUE)
+    total <- sum(channel_data$xDecompAgg, na.rm = TRUE)
     valueBox(
       format(round(total), big.mark = " "),
-      "Contribution Media",
+      "Ventes attribuees (payant + email)",
       icon = icon("dollar-sign"),
       color = "green"
     )
@@ -270,7 +289,7 @@ server <- function(input, output, session) {
     total <- sum(channel_data$total_spend, na.rm = TRUE)
     valueBox(
       format(round(total), big.mark = " "),
-      "Impressions totales",
+      "Impressions payantes",
       icon = icon("eye"),
       color = "blue"
     )
@@ -279,7 +298,7 @@ server <- function(input, output, session) {
   output$overall_roi <- renderValueBox({
     valueBox(
       round(model_metrics$nrmse, 3),
-      "NRMSE (erreur)",
+      "NRMSE validation (erreur)",
       icon = icon("chart-line"),
       color = "yellow"
     )
@@ -289,7 +308,7 @@ server <- function(input, output, session) {
     lift <- scenarios_data$lift_vs_current[2]  # Optimise scenario
     valueBox(
       paste0("+", round(lift, 1), "%"),
-      "Lift potentiel",
+      "Lift modelise (canaux payants)",
       icon = icon("arrow-up"),
       color = "purple"
     )
@@ -297,7 +316,6 @@ server <- function(input, output, session) {
 
   output$contribution_plot <- renderPlotly({
     df <- channel_data[, c("rn", "xDecompAgg")]
-    df$xDecompAgg <- abs(df$xDecompAgg)
     df <- df[order(-df$xDecompAgg), ]
 
     plot_ly(df, x = ~reorder(rn, xDecompAgg), y = ~xDecompAgg,
@@ -324,8 +342,8 @@ server <- function(input, output, session) {
   output$decomp_plot <- renderPlotly({
     # Toutes les composantes du modele
     df <- model_data[, c("rn", "xDecompPerc")]
-    df$xDecompPerc <- abs(df$xDecompPerc) * 100
-    df <- df[df$xDecompPerc > 0.1, ]
+    df$xDecompPerc <- df$xDecompPerc * 100
+    df <- df[abs(df$xDecompPerc) > 0.1, ]
     df <- df[order(-df$xDecompPerc), ]
 
     plot_ly(df, x = ~reorder(rn, xDecompPerc), y = ~xDecompPerc,
@@ -341,16 +359,16 @@ server <- function(input, output, session) {
 
   output$channel_metrics_table <- renderDT({
     df <- channel_data[, c("rn", "total_spend", "xDecompAgg", "xDecompPerc", "roi_mean")]
-    df$xDecompAgg <- abs(df$xDecompAgg)
-    df$xDecompPerc <- abs(df$xDecompPerc) * 100
+    df$xDecompPerc <- df$xDecompPerc * 100
 
-    colnames(df) <- c("Canal", "Impressions", "Contribution", "Part (%)", "ROI")
+    colnames(df) <- c("Canal", "Impressions", "Contribution", "Part (%)", "Reponse / impression")
 
     datatable(df,
               options = list(pageLength = 10, dom = 't'),
               rownames = FALSE) %>%
       formatRound(c("Impressions", "Contribution"), digits = 0) %>%
-      formatRound(c("Part (%)", "ROI"), digits = 2)
+      formatRound("Part (%)", digits = 1) %>%
+      formatRound("Reponse / impression", digits = 4)
   })
 
   output$roi_by_channel <- renderPlotly({
@@ -363,7 +381,7 @@ server <- function(input, output, session) {
             marker = list(color = ifelse(df$roi_mean > avg_roi, "#2ecc71", "#e74c3c"))) %>%
       layout(
         xaxis = list(title = ""),
-        yaxis = list(title = "ROI")
+        yaxis = list(title = "Reponse par impression")
       )
   })
 
@@ -378,10 +396,11 @@ server <- function(input, output, session) {
             textposition = "top center",
             marker = list(size = 15, color = "#3498db")) %>%
       add_trace(x = c(0, 100), y = c(0, 100), mode = "lines",
+                text = NULL, inherit = FALSE, type = "scatter",
                 line = list(dash = "dot", color = "gray"),
                 showlegend = FALSE) %>%
       layout(
-        xaxis = list(title = "Part de budget (%)", range = c(0, max(df$spend_share) * 1.2)),
+        xaxis = list(title = "Part des impressions (%)", range = c(0, max(df$spend_share) * 1.2)),
         yaxis = list(title = "Part de contribution (%)", range = c(0, max(df$effect_share) * 1.2))
       )
   })
@@ -390,13 +409,25 @@ server <- function(input, output, session) {
 
   output$scenarios_table <- renderDT({
     df <- scenarios_data
-    colnames(df) <- c("Scenario", "Budget Total", "Reponse", "ROI", "Lift vs Actuel (%)")
+    colnames(df) <- c("Scenario", "Impressions", "Reponse", "Reponse / impression", "Lift vs Actuel (%)")
 
     datatable(df,
               options = list(pageLength = 5, dom = 't'),
               rownames = FALSE) %>%
-      formatRound(c("Budget Total", "Reponse"), digits = 0) %>%
-      formatRound(c("ROI", "Lift vs Actuel (%)"), digits = 2)
+      formatRound(c("Impressions", "Reponse"), digits = 0) %>%
+      formatRound("Reponse / impression", digits = 4) %>%
+      formatRound("Lift vs Actuel (%)", digits = 1)
+  })
+
+  output$bounds_table <- renderDT({
+    df <- data.frame(
+      paste0(bounds_data$constr_low, "x a ", bounds_data$constr_up, "x"),
+      bounds_data$lift_vs_current
+    )
+    colnames(df) <- c("Bornes par canal", "Lift vs Actuel (%)")
+
+    datatable(df, options = list(dom = 't'), rownames = FALSE) %>%
+      formatRound("Lift vs Actuel (%)", digits = 1)
   })
 
   output$allocation_plot <- renderPlotly({
@@ -411,7 +442,7 @@ server <- function(input, output, session) {
       layout(
         barmode = "group",
         xaxis = list(title = ""),
-        yaxis = list(title = "Part du budget (%)")
+        yaxis = list(title = "Part des impressions (%)")
       )
   })
 
@@ -430,13 +461,13 @@ server <- function(input, output, session) {
     df <- allocation_data[, c("channels", "initSpendUnit", "optmSpendUnit",
                                "initResponseUnit", "optmResponseUnit")]
 
-    colnames(df) <- c("Canal", "Budget Initial", "Budget Optimal",
+    colnames(df) <- c("Canal", "Impressions Initiales", "Impressions Optimales",
                       "Reponse Initiale", "Reponse Optimale")
 
     datatable(df,
               options = list(pageLength = 5, dom = 't'),
               rownames = FALSE) %>%
-      formatRound(c("Budget Initial", "Budget Optimal",
+      formatRound(c("Impressions Initiales", "Impressions Optimales",
                     "Reponse Initiale", "Reponse Optimale"), digits = 0)
   })
 }
